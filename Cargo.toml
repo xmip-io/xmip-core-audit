@@ -3,7 +3,7 @@ name = "xmip-core-audit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-audit"
+repository = "https://github.com/xmip-io/xmip-core-audit"
 description = "Configurable audit lifecycle records for every Xmip action and every Xmip program: the sink seam, the fallback to the operating system's log the program hands in when audit cannot persist (ADR-0062), and the audit file's one reader."
 
 [dependencies]
