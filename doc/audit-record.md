@@ -1,10 +1,9 @@
 # The audit record
 
-Moved here from the estate root on 2026-09-12 (ADR-0020 clause 3: the document lives where its subject lives).
-
 Every architectural action is auditable and audit is available throughout the
 execution chain (`doc/architecture/observability-model.md`, section 2). This
-document is the record model that capability owns.
+document is the record model `xmip-core-audit` owns; its
+[README](../README.md) says how a record is written, chained and read back.
 
 ### Lifecycle
 
@@ -78,6 +77,10 @@ this is none of them.
 Mandatory audit remains regardless. The directive adds depth to configured
 flows; it cannot remove the floor.
 
+Neither the policy hierarchy nor the directive is built: no configuration
+names an audit policy, and a program records every act it makes
+(`ProgramAudit`, by a `MinimumSeverityPolicy` that keeps everything).
+
 ## Performance
 
 **Audit must not become the execution bottleneck.** Normal execution emits a
@@ -94,11 +97,12 @@ subsystem failure, security-critical failure, configuration corruption, and
 persistence failure that risks losing required evidence.
 
 All of this is [decided, not built](../../../../../doc/architecture/estate-map.md#bounded-audit-channel). What runs
-is `keeper`, an unbounded queue on one thread that Event delivery records
-are handed to, and `ProgramAudit::record`, which waits for that queue to
-drain and then appends the record to `audit.toml` before it returns
+is `keeper`, one thread that Event delivery records are handed to, its
+inbox bounded at `keeper::INBOX` (4,096) hand-overs, where the one handing
+over waits for room and nothing is dropped, and `ProgramAudit::record`,
+which waits for that inbox to drain and then appends the record to
+`audit.toml` before it returns
 ([built, in the assembled service](../../../../../doc/architecture/estate-map.md#program-audit)).
-
 
 ## A program's record
 
@@ -120,7 +124,7 @@ previous = "<the SHA-256 of record 11's canonical form, 64 hex digits>"
 digest = "<this record's, 64 hex digits>"
 at = "2026-09-25T06:04:25.327773900Z"
 program = "xmip-gui-web"
-host = "edge-01"
+host = "example"
 process = "39800"
 action = "error logged"
 phase = "Failure"
@@ -134,8 +138,8 @@ message = "the snapshot is gone"
 `writer`, `position`, `previous` and `digest` are the record's place in its
 writer's audit chain (ADR-0070 clause 5, amended 2026-10-10): the writer, its
 number there, the digest of the record before it and its own, the SHA-256 of
-the table as written without the `digest` line. The README beside this file
-says how the chain is formed and walked.
+the table as written without the `digest` line. The capability's
+[README](../README.md) says how the chain is formed and walked.
 
 A phase and a severity are written as their words as `xcore::ExecutionPhase`
 and `xcore::Severity` name them — `Begin`, `Execute`, `Finished`, `Failure`;
@@ -149,7 +153,8 @@ scope writes none. A reader groups records by it — cluster, node, program —
 and never by a program's name (ADR-0062, amendment 2026-09-29).
 
 When audit cannot persist a record, the operating system's log holds it, one
-line opening with why (the README beside this file says where, per platform).
+line opening with why (the capability's [README](../README.md) says where,
+per platform).
 That is the persistence floor of *failure records are always persisted*: a
 record the sink refused is still somewhere an operator can read.
 

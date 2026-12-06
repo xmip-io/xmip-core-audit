@@ -15,9 +15,10 @@ Publication, 2026-11-14); an `AuditPolicy` decides record or suppress; an
 
 Audit is cross-cutting, not a stage. A record of an act on a Message holds
 that Message and its Streams' bytes, spelled out as they were, with each
-Stream's SHA-256 digest so the copy is verified when read (ADR-0070): a
-node's record of a Publication or a Replay, which Xmip Storage keeps with
-them (`persist::storage::Audited`; `doc/audit-record.md`). A program's own
+Stream's SHA-256 (Secure Hash Algorithm) digest so the copy is verified
+when read (ADR-0070): a node's record of a Publication or a Replay, which
+Xmip Storage keeps with them (`persist::storage::Audited`;
+[doc/audit-record.md](doc/audit-record.md)). A program's own
 record holds none. It never becomes the execution bottleneck: an action emits an envelope
 and this crate persists independently of it. Failures are always audited and
 failure records are always persisted; that is not policy, and `Audit` holds
@@ -75,9 +76,9 @@ there from 1, the SHA-256 digest of the record before it in that chain
 formed is the estate's one rule, `xcore::audit_chain`, which Xmip Storage
 chains by too: where a writer's chain starts, the number and the digest
 before it each next record takes from its writer's `Head`, and `digest`,
-the SHA-256 of a record's canonical form (`codec::digest`); until
-2026-11-13 this crate and Xmip Storage each held it over `sha2` (ADR-0070,
-amendment 2026-11-13). The walk is `audit_chain`, here once: `walk` takes one writer's records in the order the log holds them
+the SHA-256 of a record's canonical form (`codec::digest`; ADR-0070,
+amendment 2026-11-13). The walk is `audit_chain`, here once: `walk` takes
+one writer's records in the order the log holds them
 and says, in one sentence opening OK or FAILED, the first place the chain
 breaks — a record whose content does not match its digest (changed), one
 whose number skips (deleted before it), one out of its order, or one whose
@@ -172,8 +173,8 @@ mounted beside this crate, and a capability does not depend on its
 technologies:
 
 - **Windows**: `xmip-core-audit-windows-event-log` (`windows-event-log/`),
-  the Application log, event 1000, under the source `Xmip`, the ABI
-  header's `XMIP_EVENT_SOURCE`; under `.NET Runtime`, saying so, until the
+  the Application log, event 1000, under the source `Xmip`, the C
+  application binary interface (ABI) header's `XMIP_EVENT_SOURCE`; under `.NET Runtime`, saying so, until the
   source is registered.
 - **Linux and macOS**: `xmip-core-audit-syslog` (`syslog/`), one datagram to
   the local syslog — the journal's own socket on a systemd machine
@@ -188,4 +189,5 @@ stand-in, and each log's own tests that write are ignored by default and
 run with `cargo test -- --ignored` in its repository to prove it.
 
 `doc/architecture/observability-model.md` sections 2, 3, 5, 9 and 10 govern
-it, and the record model it owns is `doc/audit-record.md` beside this file.
+it, and the record model it owns is [doc/audit-record.md](doc/audit-record.md)
+beside this file.
