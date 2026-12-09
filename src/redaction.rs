@@ -6,38 +6,49 @@
 //! ([`crate::program_audit::ProgramAudit`]), so no surface has to remember
 //! it (ADR-0062).
 
-/// `text` with the user information of every `scheme://user:password@host`
-/// address in it left out: `https://edge-01:5087`.
-#[must_use]
-pub fn without_credentials(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
+use std::borrow::Cow;
 
-    while let Some(at) = rest.find("://") {
-        let (before, after) = rest.split_at(at + 3);
-        out.push_str(before);
+/// `text` with the user information of every `scheme://user:password@host`
+/// address in it left out: `https://edge-01:5087`. Text with none is
+/// answered as it is, not copied.
+#[must_use]
+pub fn without_credentials(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    // Where the text not yet copied into `out` starts, and where the search
+    // for the next address goes on from.
+    let mut copied = 0;
+    let mut from = 0;
+
+    while let Some(found) = text[from..].find("://") {
+        let start = from + found + "://".len();
+        let after = &text[start..];
 
         // The authority runs to the path, the query, the fragment or the end
         // of the word; a user part is everything to its last `@`.
         let end = after
             .find(|character: char| "/?#".contains(character) || character.is_whitespace())
             .unwrap_or(after.len());
-        let authority = &after[..end];
-        let host = authority
-            .rfind('@')
-            .map_or(authority, |user| &authority[user + 1..]);
-
-        out.push_str(host);
-        rest = &after[end..];
+        if let Some(user) = after[..end].rfind('@') {
+            if copied == 0 {
+                out.reserve(text.len());
+            }
+            out.push_str(&text[copied..start]);
+            copied = start + user + 1;
+        }
+        from = start + end;
     }
 
-    out.push_str(rest);
-    out
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_user_and_password_leave_and_the_host_stays() {
@@ -59,7 +70,7 @@ mod tests {
             "mail ops@edge-01",
             "http://edge-01:5087",
         ] {
-            assert_eq!(without_credentials(text), text);
+            assert_matches!(without_credentials(text), Cow::Borrowed(same) if same == text);
         }
     }
 }

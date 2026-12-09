@@ -3,6 +3,8 @@
 //! in ([`crate::operating_system_log`]). The fallback rule of ADR-0062
 //! clause 3 is written here and nowhere else in the estate.
 
+use std::fmt;
+
 use xcore::Severity;
 
 use crate::audit_record::AuditRecord;
@@ -24,6 +26,15 @@ pub enum AuditOutcome {
 pub struct Audit<'a> {
     policy: &'a dyn AuditPolicy,
     sink: Option<&'a dyn AuditSink>,
+}
+
+impl fmt::Debug for Audit<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Audit")
+            .field("sink", &self.sink.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Audit<'a> {
@@ -75,7 +86,7 @@ impl<'a> Audit<'a> {
         };
         let text = format!(
             "Xmip audit could not persist this record ({reason}). {}",
-            record.line()
+            record.one_line()
         );
 
         match fallback(record.severity, &text) {
@@ -94,24 +105,25 @@ mod tests {
     use crate::origin::Origin;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
+    use xcore::lock::Locked;
     use xcore::{AuditId, ExecutionPhase, Severity};
 
     struct Kept(Mutex<Vec<AuditRecord>>);
 
     impl AuditSink for Kept {
         fn write(&self, record: &AuditRecord) -> Result<(), AuditError> {
-            self.0
-                .lock()
-                .map_err(|_| AuditError::new("poisoned"))?
-                .push(record.clone());
+            self.0.locked().push(record.clone());
             Ok(())
         }
     }
 
     /// The operating system's log, kept in the test instead: it says where,
-    /// and whether the sentence opened with why. `Result`, because that is
-    /// the fallback's shape.
-    #[allow(clippy::unnecessary_wraps)]
+    /// and whether the sentence opened with why.
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::panic_in_result_fn,
+        reason = "a test's stand-in: a Result as the fallback is, its asserts the test"
+    )]
     fn kept_here(_: Severity, text: &str) -> Result<String, AuditError> {
         assert!(
             text.starts_with("Xmip audit could not persist this record ("),

@@ -10,6 +10,7 @@
 //! A table a write left unfinished, sealed by the next append, is read as a
 //! fragment, not a record (`crate::audit_fragment`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 
@@ -94,30 +95,36 @@ impl AuditEntry {
     /// as `key=value`, cut at [`SUMMARY`] characters.
     #[must_use]
     pub fn summary(&self) -> String {
-        let said = self.message.clone().unwrap_or_else(|| {
-            self.properties
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        });
-        let line: String = said
-            .chars()
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect();
-
-        if line.chars().count() > SUMMARY {
-            let cut: String = line.chars().take(SUMMARY - 1).collect();
-            format!("{cut}…")
+        let said = if let Some(message) = &self.message {
+            Cow::Borrowed(message.as_str())
         } else {
-            line
+            let mut joined = String::new();
+            for (key, value) in &self.properties {
+                if !joined.is_empty() {
+                    joined.push_str(" · ");
+                }
+                joined.push_str(key);
+                joined.push('=');
+                joined.push_str(value);
+            }
+            Cow::Owned(joined)
+        };
+        let mut characters = said.chars().map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        });
+
+        // One pass: the first SUMMARY characters, the last of them an
+        // ellipsis where more follow.
+        let mut line: String = characters.by_ref().take(SUMMARY).collect();
+        if characters.next().is_some() {
+            line.pop();
+            line.push('…');
         }
+        line
     }
 }
 
@@ -260,11 +267,7 @@ fn pair(line: &str) -> Option<(String, String)> {
         let (key, rest) = line.split_once('=')?;
         (key.trim().to_string(), rest)
     };
-    let rest = rest
-        .trim_start()
-        .strip_prefix('=')
-        .unwrap_or(rest)
-        .trim_start();
+    let rest = rest.trim_start().trim_prefix('=').trim_start();
     let (value, after) = unquote_prefix(rest).ok()?;
 
     after.trim().is_empty().then_some((key, value))

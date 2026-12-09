@@ -51,10 +51,14 @@ impl<'query> Scan<'query> {
         if self.query.verify
             && let (Some(writer), Some(link)) = (entry.writer.as_deref(), entry.link())
         {
-            self.walkers
-                .entry(writer.to_string())
-                .or_insert_with(|| Walker::new(writer))
-                .step(link);
+            // The writer's name is copied once, for its first record.
+            if let Some(walker) = self.walkers.get_mut(writer) {
+                walker.step(link);
+            } else {
+                let mut walker = Walker::new(writer);
+                walker.step(link);
+                self.walkers.insert(writer.to_owned(), walker);
+            }
         }
         self.tally.read += 1;
 

@@ -45,12 +45,36 @@ impl Index {
 }
 
 /// The moment a version 7 identifier was minted, in nanoseconds since the
-/// epoch: its first 48 bits are its milliseconds.
+/// epoch: its first 48 bits, twelve hexadecimal digits, are its
+/// milliseconds, and the thirteenth digit is its version. Read digit by
+/// digit, so an identifier that is no such thing is none, whatever it holds.
 fn minted(record: &str) -> Option<i128> {
-    let hex: String = record.chars().filter(|c| *c != '-').take(13).collect();
-    if hex.len() < 13 || !hex.ends_with('7') {
-        return None;
+    let mut digits = record.bytes().filter(|byte| *byte != b'-');
+    let mut milliseconds: i128 = 0;
+    for byte in digits.by_ref().take(12) {
+        milliseconds = milliseconds * 16 + i128::from(char::from(byte).to_digit(16)?);
     }
-    let milliseconds = i128::from_str_radix(&hex[..12], 16).ok()?;
-    Some(milliseconds * 1_000_000)
+    (digits.next() == Some(b'7')).then_some(milliseconds * 1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_7_identifier_says_when_it_was_minted_and_nothing_else_does() {
+        assert_eq!(
+            minted("0192d6c1-0000-7000-8000-000000000000"),
+            Some(0x0192_d6c1_0000 * 1_000_000)
+        );
+        for not_minted in [
+            "",
+            "0192d6c1-0000",
+            "0192d6c1-0000-4000-8000-000000000000",
+            "aaaaaaaaaaaé7",
+            "6",
+        ] {
+            assert_eq!(minted(not_minted), None, "{not_minted}");
+        }
+    }
 }

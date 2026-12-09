@@ -3,13 +3,11 @@
 //! many records of each kind it holds — what a query counts and walks by
 //! without reading a record (open problem 38).
 
-use std::mem::size_of;
-
 /// The records a new block holds.
-pub const BLOCK: u32 = 64;
+pub(crate) const BLOCK: u32 = 64;
 
 /// The bytes a new block holds at most.
-pub const BLOCK_BYTES: u64 = 256 * 1024;
+pub(crate) const BLOCK_BYTES: u64 = 256 * 1024;
 
 /// How many records of one kind a block holds, and the latest moment one
 /// of them was written.

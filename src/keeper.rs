@@ -23,17 +23,22 @@
 //! keeper's own thread never waits for itself: what a record being kept
 //! hands over is queued past the bound, and is bounded by that record. A
 //! job that panics is kept from ending the keeper, so one waiting for room
-//! is never left waiting for a thread that is gone.
+//! is never left waiting for a thread that is gone, and the record it did
+//! not keep is told to the operating system's log, never lost in silence.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
-use xcore::lock::Locked;
 
+use xcore::Severity;
+use xcore::lock::Locked;
 use xcore::wake::Wake;
+
+use crate::operating_system_log;
 
 /// One record, or several, to keep.
 type Job = Box<dyn FnOnce() + Send>;
@@ -83,9 +88,11 @@ impl Inbox {
             };
             drop(waiting);
             self.taken.notify_all();
-            // A record that panicked is not kept; the keeper goes on to the
-            // next, and the panic hook has said what happened.
-            let _ = catch_unwind(AssertUnwindSafe(job));
+            // A record that panicked is not kept: the keeper tells it and
+            // goes on to the next. The panic hook has said what panicked.
+            if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                lost();
+            }
         }
     }
 
@@ -95,30 +102,45 @@ impl Inbox {
     }
 }
 
-/// The keeper's inbox, started the first time a record is handed over;
-/// `None` where the operating system would not start it.
-fn inbox() -> Option<&'static Inbox> {
-    static INBOX_KEPT: OnceLock<Option<&'static Inbox>> = OnceLock::new();
-    *INBOX_KEPT.get_or_init(|| {
-        let inbox: &'static Inbox = Box::leak(Box::new(Inbox {
-            waiting: Mutex::new(VecDeque::new()),
-            handed: Wake::new(),
-            taken: Wake::new(),
-        }));
-        thread::Builder::new()
-            .name("xmip-audit-keeper".to_string())
-            .spawn(move || inbox.keep())
-            .ok()
-            .map(|_| inbox)
-    })
+/// Tell the operating system's log, the place for what audit cannot persist
+/// (ADR-0062 clause 3), that a record handed to the keeper was not kept.
+fn lost() {
+    // Should the log refuse as well, the panic hook has still said what
+    // panicked; nothing else is left to tell it to.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the operating system's log is the last place to tell; the hook said the rest"
+    )]
+    let _ = operating_system_log::write(
+        Severity::Error,
+        "Xmip audit could not persist a record handed to its keeper: keeping it panicked.",
+    );
 }
+
+/// The keeper's inbox, started the first time a record is handed over;
+/// `None` where the operating system would not start its thread, and then
+/// every record is kept on the thread that hands it over ([`later`]).
+static INBOX_KEPT: LazyLock<Option<&'static Inbox>> = LazyLock::new(|| {
+    let inbox: &'static Inbox = Box::leak(Box::new(Inbox {
+        waiting: Mutex::new(VecDeque::new()),
+        handed: Wake::new(),
+        taken: Wake::new(),
+    }));
+    match thread::Builder::new()
+        .name("xmip-audit-keeper".to_string())
+        .spawn(move || inbox.keep())
+    {
+        Ok(_detached) => Some(inbox),
+        Err(_refused) => None,
+    }
+});
 
 /// Keep `job` on the keeper's thread, in order after everything handed over
 /// before it; here, now, when there is no keeper. Waits for room while the
 /// inbox holds [`INBOX`] hand-overs.
 pub fn later(job: impl FnOnce() + Send + 'static) {
     let job: Job = Box::new(job);
-    match inbox() {
+    match *INBOX_KEPT {
         Some(inbox) => inbox.hand(job),
         None => job(),
     }
@@ -127,7 +149,7 @@ pub fn later(job: impl FnOnce() + Send + 'static) {
 /// How many hand-overs wait in the inbox now.
 #[must_use]
 pub fn waiting() -> usize {
-    inbox().map_or(0, Inbox::waiting)
+    INBOX_KEPT.map_or(0, Inbox::waiting)
 }
 
 /// Wait until every record handed over before this call is kept. Returns at
@@ -136,12 +158,12 @@ pub fn settle() {
     if KEEPING.get() {
         return;
     }
-    let (done, finished) = mpsc::channel();
-    later(move || {
-        let _ = done.send(());
-    });
-    // A keeper that died has kept what it could; nothing is left to wait for.
-    let _ = finished.recv();
+    // A channel no value crosses: the wait ends when the job holding its one
+    // sender has run and dropped it, or when a keeper that died dropped the
+    // job unrun, having kept what it could.
+    let (done, finished) = mpsc::channel::<Infallible>();
+    later(move || drop(done));
+    let Err(mpsc::RecvError) = finished.recv();
 }
 
 #[cfg(test)]
@@ -167,7 +189,7 @@ mod tests {
         let (done, finished) = mpsc::channel();
         later(move || {
             settle();
-            let _ = done.send(());
+            done.send(()).expect("the test waits for it");
         });
         finished.recv().expect("the keeper did not wait for itself");
     }
@@ -177,7 +199,7 @@ mod tests {
         let (release, held) = mpsc::channel::<()>();
         let kept = Arc::new(AtomicUsize::new(0));
         later(move || {
-            let _ = held.recv();
+            held.recv().expect("the test releases the keeper");
         });
         let more = INBOX * 2;
         let writer = {
@@ -209,7 +231,7 @@ mod tests {
         later(|| panic!("a record that could not be kept"));
         let (done, finished) = mpsc::channel();
         later(move || {
-            let _ = done.send(());
+            done.send(()).expect("the test waits for it");
         });
         finished
             .recv_timeout(Duration::from_secs(5))
