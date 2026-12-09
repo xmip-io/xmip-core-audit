@@ -15,7 +15,7 @@
 //! it is full, the one handing over waits for room — the keeper is behind
 //! the disk, and that is load, not Xmip — and nothing is dropped: an audit
 //! record is evidence, every program's records are kept (ADR-0062: *nothing
-//! an Xmip program does fails silently*), and a writer's chain proves its
+//! a Xmip program does fails silently*), and a writer's chain proves its
 //! log complete (ADR-0070 clause 5), which a record left out would break
 //! in silence. Refusing the record instead would hand the caller a record
 //! with nowhere to go but the operating system's log, which is for when

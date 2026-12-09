@@ -1,4 +1,4 @@
-//! [`ProgramAudit`]: how an Xmip program audits what it does (ADR-0062
+//! [`ProgramAudit`]: how a Xmip program audits what it does (ADR-0062
 //! clause 1) — a host that started and stopped, an act an operator took
 //! through it, every failure and an unhandled one first.
 //!
