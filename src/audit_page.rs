@@ -27,6 +27,7 @@ use crate::audit_column::Column;
 use crate::audit_entry::AuditEntry;
 use crate::audit_index::{Index, written};
 use crate::audit_query::{AuditPage, AuditQuery};
+use crate::audit_store;
 use crate::audit_tally::Tally;
 
 /// What a query decides of each kind.
@@ -62,20 +63,14 @@ impl Index {
         if query.verify || query.sort == Column::Summary || !self.tallied {
             return Ok(None);
         }
-        let refused = |error: std::io::Error| {
-            AuditError::new(format!("{} could not be read: {error}", file.display()))
-        };
-        let mut opened = match File::open(file) {
-            Ok(opened) => opened,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Some(AuditPage::default()));
-            }
-            Err(error) => return Err(refused(error)),
+        let refused = |error| audit_store::unreadable(file, &error);
+        let Some(mut log) = audit_store::opened(file)? else {
+            return Ok(Some(AuditPage::default()));
         };
         let read = self.totals.iter().map(|total| total.records).sum();
 
         if let Some(record) = &query.record {
-            let found = self.find(&mut opened, record).map_err(refused)?;
+            let found = self.find(&mut log, record).map_err(refused)?;
             return Ok(Some(AuditPage {
                 read,
                 matched: found.len(),
@@ -96,10 +91,10 @@ impl Index {
         let mut tally = Tally::new(query);
         tally.read = read;
         let matched = self
-            .count(&mut opened, query, &judged, &mut tally)
+            .count(&mut log, query, &judged, &mut tally)
             .map_err(refused)?;
         let records = self
-            .page(&mut opened, query, &judged, &matched)
+            .page(&mut log, query, &judged, &matched)
             .map_err(refused)?;
         Ok(Some(tally.page(records)))
     }
@@ -173,7 +168,7 @@ impl Index {
             .collect();
         sorted.sort_by(|left, right| self.by_column(query, *left, *right));
         let mut class_of = vec![usize::MAX; self.kinds.len()];
-        let mut totals: Vec<usize> = Vec::new();
+        let mut totals: Vec<usize> = Vec::with_capacity(sorted.len());
         for (place, kind) in sorted.iter().enumerate() {
             if place == 0 || self.by_column(query, sorted[place - 1], *kind) != Ordering::Equal {
                 totals.push(0);

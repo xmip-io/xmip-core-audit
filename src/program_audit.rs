@@ -11,6 +11,7 @@
 //! where there is none or the sink cannot keep a record. Which sink and
 //! which log, audit does not know: it holds each by its seam.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -74,7 +75,7 @@ impl ProgramAudit {
     pub fn locate(&self, location: &str) {
         let location = location.trim();
         if !location.is_empty() {
-            let _ = self.location.set(location.to_string());
+            self.location.get_or_init(|| location.to_owned());
         }
     }
 
@@ -110,9 +111,15 @@ impl ProgramAudit {
         phase: ExecutionPhase,
         severity: Severity,
         message: Option<&str>,
-        properties: BTreeMap<String, String>,
+        mut properties: BTreeMap<String, String>,
     ) -> Result<AuditOutcome, AuditError> {
         keeper::settle();
+        // A value is replaced only where it held a user part.
+        for value in properties.values_mut() {
+            if let Cow::Owned(without) = without_credentials(value) {
+                *value = without;
+            }
+        }
         let record = AuditRecord {
             audit_id: AuditId::new(UuidV7Generator.next_u128()),
             origin: self.origin(),
@@ -121,11 +128,8 @@ impl ProgramAudit {
             phase,
             severity,
             timestamp_unix_nanos: SystemClock.unix_timestamp_nanos(),
-            message: message.map(without_credentials),
-            properties: properties
-                .into_iter()
-                .map(|(key, value)| (key, without_credentials(&value)))
-                .collect(),
+            message: message.map(|message| without_credentials(message).into_owned()),
+            properties,
         };
         Audit::new(&EVERYTHING, self.sink.as_deref()).emit(&record)
     }
@@ -151,9 +155,11 @@ impl ProgramAudit {
         let previous = std::panic::take_hook();
 
         std::panic::set_hook(Box::new(move |panic| {
-            // A panic inside the panic hook aborts; a record that could not
-            // be kept is all this can lose, and the previous hook still
-            // prints the panic.
+            // A panic inside the panic hook aborts, so nothing here unwraps.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "sink and log both refused; the previous hook still prints the panic"
+            )]
             let _ = audit.failed("unhandled", &panic.to_string());
             previous(panic);
         }));
@@ -164,6 +170,7 @@ impl ProgramAudit {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use xcore::lock::Locked;
 
     /// A sink that keeps what it is handed, for the test to read.
     #[derive(Clone, Default)]
@@ -171,10 +178,7 @@ mod tests {
 
     impl AuditSink for Kept {
         fn write(&self, record: &AuditRecord) -> Result<(), AuditError> {
-            self.0
-                .lock()
-                .map_err(|_| AuditError::new("poisoned"))?
-                .push(record.clone());
+            self.0.locked().push(record.clone());
             Ok(())
         }
     }

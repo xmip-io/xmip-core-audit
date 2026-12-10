@@ -18,7 +18,7 @@
 //! the digest from `sha2`.
 
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::fmt;
 
 use xcore::audit_chain::{Digest, FIRST};
 
@@ -79,12 +79,22 @@ impl Verdict {
         self.broken.is_none()
     }
 
-    /// The verdict in one sentence, opening OK or FAILED.
+    /// The verdict in one sentence, opening OK or FAILED: its [`Display`]
+    /// form.
+    ///
+    /// [`Display`]: fmt::Display
     #[must_use]
     pub fn said(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// The verdict in one sentence, opening OK or FAILED, written where it is
+/// said.
+impl fmt::Display for Verdict {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let writer = &self.writer;
-        let mut out = String::new();
-        let _ = match &self.broken {
+        match &self.broken {
             None => write!(
                 out,
                 "OK: the audit chain of {writer} is whole: {} records, each chained to the \
@@ -109,16 +119,17 @@ impl Verdict {
                 from,
                 to,
             }) => {
-                let gone = if from == to {
-                    format!("number {from} is gone")
-                } else {
-                    format!("numbers {from} to {to} are gone")
-                };
                 write!(
                     out,
                     "FAILED: the audit chain of {writer} breaks before record {record}, number \
-                     {position}: {gone}, deleted."
-                )
+                     {position}: "
+                )?;
+                if from == to {
+                    write!(out, "number {from} is gone")?;
+                } else {
+                    write!(out, "numbers {from} to {to} are gone")?;
+                }
+                out.write_str(", deleted.")
             }
             Some(Break::OutOfOrder {
                 record,
@@ -129,12 +140,12 @@ impl Verdict {
                 "FAILED: the audit chain of {writer} breaks at record {record}, number \
                  {position}: it is out of order, found after number {after}."
             ),
-        };
-        out
+        }
     }
 }
 
 /// A gap the walk met, not yet known to be a deletion or a reordering.
+#[derive(Debug)]
 struct Gap {
     record: String,
     position: u64,
@@ -160,6 +171,7 @@ pub fn walk(writer: &str, links: impl IntoIterator<Item = Link>) -> Verdict {
 /// One writer's chain walked a record at a time, holding only where it
 /// stands — what [`walk`] is, for a log read a piece at a time, so a walk
 /// over a long history holds one record of it, not the history.
+#[derive(Debug)]
 pub struct Walker {
     verdict: Verdict,
     expected: u64,

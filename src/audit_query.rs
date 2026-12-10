@@ -15,7 +15,10 @@
 //! file read through once, and [`crate::audit_page`], over the file a page
 //! at a time through the store's index ([`crate::audit_store`]).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::fmt;
+use std::num::ParseIntError;
 
 use codec::civil::read_rfc3339;
 use node::Scope;
@@ -118,6 +121,11 @@ impl AuditQuery {
     pub fn from_pairs<'a>(
         pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, String> {
+        Self::read(pairs).map_err(|refusal| refusal.to_string())
+    }
+
+    /// [`Self::from_pairs`], refused as a [`Refusal`].
+    fn read<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, Refusal<'a>> {
         let mut query = Self {
             descending: true,
             limit: PAGE,
@@ -129,22 +137,26 @@ impl AuditQuery {
             if value.is_empty() {
                 continue;
             }
-            let text = Some(value.to_string());
+            let text = || Some(value.to_owned());
             match key {
-                "pattern" => query.pattern = text,
-                "location" => query.location = text,
-                "host" => query.host = text,
-                "program" => query.program = text,
-                "record" => query.record = text,
-                "action" => query.action = text,
+                "pattern" => query.pattern = text(),
+                "location" => query.location = text(),
+                "host" => query.host = text(),
+                "program" => query.program = text(),
+                "record" => query.record = text(),
+                "action" => query.action = text(),
                 "severity" => {
-                    query.severity = Some(word(key, value, &Severity::ALL.map(Severity::word))?);
+                    let severity = word(key, value, &Severity::ALL.map(Severity::word))?;
+                    query.severity = Some(severity.to_owned());
                 }
                 "from" => query.from = Some(moment(key, value)?),
                 "to" => query.to = Some(moment(key, value)?),
                 "sort" => {
-                    query.sort = Column::named(value)
-                        .ok_or_else(|| refusal(key, value, &Column::words()))?;
+                    query.sort = Column::named(value).ok_or_else(|| Refusal::NoneOf {
+                        key,
+                        value,
+                        words: Column::words(),
+                    })?;
                 }
                 "order" => {
                     query.descending =
@@ -153,13 +165,7 @@ impl AuditQuery {
                 "offset" => query.offset = number(key, value)?,
                 "limit" => query.limit = number(key, value)?.min(MOST),
                 "verify" => query.verify = word(key, value, &VERIFY)? == "yes",
-                other => {
-                    return Err(format!(
-                        "REFUSED: an audit read takes pattern, location, host, program, record, \
-                         severity, action, from, to, sort, order, offset, limit and verify, \
-                         not {other:?}."
-                    ));
-                }
+                other => return Err(Refusal::Key(other)),
             }
         }
 
@@ -230,72 +236,139 @@ impl AuditQuery {
         }
     }
 
-    /// Which group a record falls in, and the rank its kind sorts by.
-    pub(crate) fn group_of(&self, entry: &AuditEntry) -> (u8, &'static str, String) {
-        let program = || (3, "program", entry.program.clone());
+    /// Which group a record falls in, and the rank its kind sorts by: the
+    /// record's own program or host as it holds them, a scope made from its
+    /// location.
+    pub(crate) fn group_of<'e>(&self, entry: &'e AuditEntry) -> (u8, &'static str, Cow<'e, str>) {
+        let program = || (3, "program", Cow::Borrowed(entry.program.as_str()));
 
         if self.host.is_some() {
             return program();
         }
         let Some(at) = entry.location.as_deref() else {
-            return (4, "host", entry.host.clone());
+            return (4, "host", Cow::Borrowed(entry.host.as_str()));
         };
         let Some(asked) = self.location.as_deref() else {
-            return (0, "cluster", scope_of(Scope::new(at).segments().take(1)));
+            return (
+                0,
+                "cluster",
+                Cow::Owned(scope_of(Scope::new(at).segments().take(1))),
+            );
         };
 
         let (asked, at) = (Scope::new(asked), Scope::new(at));
         if asked.path() == at.path() {
             program()
         } else if asked.node().is_none() && at.node().is_some() {
-            (1, "node", scope_of(at.segments().take(3)))
+            (1, "node", Cow::Owned(scope_of(at.segments().take(3))))
         } else {
-            (2, "scope", scope_of(at.segments()))
+            (2, "scope", Cow::Owned(scope_of(at.segments())))
         }
     }
 }
 
 /// Segments as a scope, `xmip:///` and the path.
 fn scope_of<'a>(segments: impl Iterator<Item = &'a str>) -> String {
-    format!("xmip:///{}", segments.collect::<Vec<_>>().join("/"))
+    let mut scope = String::from("xmip:///");
+    for (place, segment) in segments.enumerate() {
+        if place > 0 {
+            scope.push('/');
+        }
+        scope.push_str(segment);
+    }
+    scope
 }
 
-fn refusal(key: &str, value: &str, words: &str) -> String {
-    format!("REFUSED: {key} {value:?} is none of {words}.")
+/// Why a reader's words were refused, each in the one sentence opening
+/// REFUSED every surface shows.
+#[derive(Debug)]
+enum Refusal<'a> {
+    /// A key that is none of the words a read takes.
+    Key(&'a str),
+    /// A value that is none of the words its key takes, joined.
+    NoneOf {
+        key: &'a str,
+        value: &'a str,
+        words: String,
+    },
+    NotANumber {
+        key: &'a str,
+        value: &'a str,
+        cause: ParseIntError,
+    },
+    NotATime {
+        key: &'a str,
+        value: &'a str,
+    },
 }
 
-fn word(key: &str, value: &str, words: &[&str]) -> Result<String, String> {
+impl fmt::Display for Refusal<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key(other) => write!(
+                out,
+                "REFUSED: an audit read takes pattern, location, host, program, record, \
+                 severity, action, from, to, sort, order, offset, limit and verify, \
+                 not {other:?}."
+            ),
+            Self::NoneOf { key, value, words } => {
+                write!(out, "REFUSED: {key} {value:?} is none of {words}.")
+            }
+            Self::NotANumber { key, value, .. } => {
+                write!(out, "REFUSED: {key} {value:?} is not a whole number.")
+            }
+            Self::NotATime { key, value } => write!(
+                out,
+                "REFUSED: {key} {value:?} is not a time; write 2026-09-29T14:00:00Z."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refusal<'_> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotANumber { cause, .. } => Some(cause),
+            Self::Key(_) | Self::NoneOf { .. } | Self::NotATime { .. } => None,
+        }
+    }
+}
+
+/// The one of `words` that `value` is, its case aside.
+fn word<'a, 'w>(key: &'a str, value: &'a str, words: &[&'w str]) -> Result<&'w str, Refusal<'a>> {
     words
         .iter()
         .find(|word| word.eq_ignore_ascii_case(value))
-        .map(|word| (*word).to_string())
-        .ok_or_else(|| refusal(key, value, &words.join(", ")))
+        .copied()
+        .ok_or_else(|| Refusal::NoneOf {
+            key,
+            value,
+            words: words.join(", "),
+        })
 }
 
-fn number(key: &str, value: &str) -> Result<usize, String> {
+fn number<'a>(key: &'a str, value: &'a str) -> Result<usize, Refusal<'a>> {
     value
         .parse()
-        .map_err(|_| format!("REFUSED: {key} {value:?} is not a whole number."))
+        .map_err(|cause| Refusal::NotANumber { key, value, cause })
 }
 
 /// A moment: RFC 3339, or a date, or a date and a time with no zone, read
 /// as UTC — what a browser's date and time box sends.
-fn moment(key: &str, value: &str) -> Result<i128, String> {
+fn moment<'a>(key: &'a str, value: &'a str) -> Result<i128, Refusal<'a>> {
     // The time follows the ten characters of the date; a zone is a Z or an
     // offset's sign after it.
     let zoneless = value
         .get(10..)
         .is_some_and(|time| !time.ends_with(['Z', 'z']) && !time.contains(['+', '-']));
     let completed = match (value.len(), zoneless) {
-        (10, _) => format!("{value}T00:00:00Z"),
-        (16, true) => format!("{value}:00Z"),
-        (_, true) => format!("{value}Z"),
-        _ => value.to_string(),
+        (10, _) => Cow::Owned(format!("{value}T00:00:00Z")),
+        (16, true) => Cow::Owned(format!("{value}:00Z")),
+        (_, true) => Cow::Owned(format!("{value}Z")),
+        _ => Cow::Borrowed(value),
     };
 
-    read_rfc3339(&completed).ok_or_else(|| {
-        format!("REFUSED: {key} {value:?} is not a time; write 2026-09-29T14:00:00Z.")
-    })
+    read_rfc3339(&completed).ok_or(Refusal::NotATime { key, value })
 }
 
 #[cfg(test)]

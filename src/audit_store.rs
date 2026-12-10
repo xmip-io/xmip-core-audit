@@ -25,9 +25,10 @@
 //! ([`crate::audit_scan`]), holding its page and never the history.
 
 use std::fs::File;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
+
 use xcore::lock::Locked;
 
 use crate::AuditError;
@@ -58,16 +59,16 @@ struct Kept {
     asked: u64,
 }
 
-#[derive(Default)]
 struct Indexes {
     kept: Vec<Kept>,
     asked: u64,
 }
 
-fn indexes() -> &'static Mutex<Indexes> {
-    static INDEXES: LazyLock<Mutex<Indexes>> = LazyLock::new(|| Mutex::new(Indexes::default()));
-    &INDEXES
-}
+/// The indexes of the process, shared by every caller.
+static INDEXES: Mutex<Indexes> = Mutex::new(Indexes {
+    kept: Vec::new(),
+    asked: 0,
+});
 
 /// The audit directory of a program told `stated`: `stated` when it is
 /// given and not blank, else the directory [`DIRECTORY_VARIABLE`] names,
@@ -99,12 +100,12 @@ pub fn stated(directory: Option<&Path>) -> Option<PathBuf> {
 /// # Errors
 /// The file is there and could not be read, with the path and the reason.
 pub fn ask(file: &Path, query: &AuditQuery) -> Result<AuditPage, AuditError> {
-    let mut all = indexes()
-        .lock()
-        .map_err(|_| AuditError::new("the audit reader's index was poisoned"))?;
-    let page = all.indexed(file, query, BUDGET)?;
+    // The index is read and extended under its lock: one index of a file
+    // serves every caller in the process.
+    let mut all = INDEXES.locked();
+    let page = all.indexed(file, query, BUDGET);
     drop(all);
-    match page {
+    match page? {
         Some(page) => Ok(page),
         None => scan(file, query),
     }
@@ -116,8 +117,27 @@ pub fn ask(file: &Path, query: &AuditQuery) -> Result<AuditPage, AuditError> {
 /// Never: a poisoned lock is read through.
 #[must_use]
 pub fn held() -> usize {
-    let all = indexes().locked();
+    let all = INDEXES.locked();
     all.kept.iter().map(|kept| kept.index.held()).sum()
+}
+
+/// `file`, open to read; `None` where it is not there, which holds nothing:
+/// nothing has been audited there yet.
+///
+/// # Errors
+/// The file is there and could not be opened, with the path and the reason.
+pub(crate) fn opened(file: &Path) -> Result<Option<File>, AuditError> {
+    match File::open(file) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(unreadable(file, &error)),
+    }
+}
+
+/// Why `file` could not be read, with its path: the one sentence every
+/// reader of the audit file says.
+pub(crate) fn unreadable(file: &Path, error: &io::Error) -> AuditError {
+    AuditError::new(format!("{} could not be read: {error}", file.display()))
 }
 
 impl Indexes {
@@ -187,16 +207,11 @@ fn scan(file: &Path, query: &AuditQuery) -> Result<AuditPage, AuditError> {
 /// # Errors
 /// The file is there and could not be read, with the path and the reason.
 pub fn each(file: &Path, mut offer: impl FnMut(&AuditEntry)) -> Result<Vec<Fragment>, AuditError> {
-    let refused = |error: std::io::Error| {
-        AuditError::new(format!("{} could not be read: {error}", file.display()))
-    };
-    let mut opened = match File::open(file) {
-        Ok(opened) => opened,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(refused(error)),
+    let Some(mut log) = opened(file)? else {
+        return Ok(Vec::new());
     };
     let (mut fragments, mut base) = (Vec::new(), 0);
-    let rest = pieces(&mut opened, |bytes| {
+    let rest = pieces(&mut log, |bytes| {
         let parsed = parse(bytes);
         parsed.entries.iter().for_each(&mut offer);
         fragments.extend(parsed.fragments.into_iter().map(|fragment| Fragment {
@@ -205,7 +220,7 @@ pub fn each(file: &Path, mut offer: impl FnMut(&AuditEntry)) -> Result<Vec<Fragm
         }));
         base += bytes.len();
     })
-    .map_err(refused)?;
+    .map_err(|error| unreadable(file, &error))?;
     if !rest.is_empty() {
         fragments.push(Fragment {
             offset: base,

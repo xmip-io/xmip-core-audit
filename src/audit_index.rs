@@ -25,8 +25,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::mem::size_of;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -37,6 +36,7 @@ use crate::audit_block::{BLOCK, BLOCK_BYTES, Block};
 use crate::audit_cache::BlockCache;
 use crate::audit_entry::{AuditEntry, parse, pieces};
 use crate::audit_fragment::tables;
+use crate::audit_store;
 
 /// How long the file sink writes a time: RFC 3339 to the nanosecond, in
 /// UTC, so its text sorts as its moment does.
@@ -107,29 +107,28 @@ impl Index {
     /// # Errors
     /// The file is there and could not be read, with the path and the reason.
     pub(crate) fn refresh(&mut self, file: &Path) -> Result<(), AuditError> {
-        let refused = |error: std::io::Error| {
-            AuditError::new(format!("{} could not be read: {error}", file.display()))
+        let refused = |error| audit_store::unreadable(file, &error);
+        let Some(mut log) = audit_store::opened(file)? else {
+            self.restart();
+            return Ok(());
         };
-        let mut opened = match File::open(file) {
-            Ok(opened) => opened,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                *self = Self::new(self.budget * 2);
-                return Ok(());
-            }
-            Err(error) => return Err(refused(error)),
-        };
-        let length = opened.metadata().map_err(refused)?.len();
+        let length = log.metadata().map_err(refused)?.len();
         if length < self.read {
-            *self = Self::new(self.budget * 2);
+            self.restart();
         }
         if !self.tallied || length == self.read {
             return Ok(());
         }
 
-        opened.seek(SeekFrom::Start(self.read)).map_err(refused)?;
-        pieces(&mut opened, |bytes| self.take(bytes)).map_err(refused)?;
+        log.seek(SeekFrom::Start(self.read)).map_err(refused)?;
+        pieces(&mut log, |bytes| self.take(bytes)).map_err(refused)?;
         self.order();
         Ok(())
+    }
+
+    /// An index of nothing again, within the same budget.
+    fn restart(&mut self) {
+        *self = Self::new(self.budget * 2);
     }
 
     /// Index whole tables, the first at [`Self::read`].
@@ -141,21 +140,23 @@ impl Index {
                 if !self.tallied {
                     return;
                 }
-                self.add(&entry, start, self.read);
+                self.add(entry, start, self.read);
             }
         }
     }
 
-    fn add(&mut self, entry: &AuditEntry, start: u64, end: u64) {
+    /// Count `entry`, read from `start` to `end`: its kind, and the block it
+    /// is in. What makes its kind moves into the index where it is new.
+    fn add(&mut self, entry: AuditEntry, start: u64, end: u64) {
         if entry.at.len() != WRITTEN || entry.at != rfc3339_nanos(entry.at_nanos) {
             self.drop_all();
             return;
         }
+        let at = entry.at_nanos;
         let kind = self.kind_or_new(entry);
         let total = &mut self.totals[kind as usize];
         total.records += 1;
-        total.latest = total.latest.max(entry.at_nanos);
-        let at = entry.at_nanos;
+        total.latest = total.latest.max(at);
         match self.blocks.last_mut() {
             Some(last) if last.records < BLOCK && end - last.start <= BLOCK_BYTES => {
                 self.held += last.add(kind, end, at);
@@ -180,19 +181,28 @@ impl Index {
             .find(|kind| same_kind(&self.kinds[*kind as usize], entry))
     }
 
-    fn kind_or_new(&mut self, entry: &AuditEntry) -> u32 {
-        if let Some(kind) = self.kind_of(entry) {
+    fn kind_or_new(&mut self, entry: AuditEntry) -> u32 {
+        if let Some(kind) = self.kind_of(&entry) {
             return kind;
         }
         let kind = u32::try_from(self.kinds.len()).unwrap_or(u32::MAX);
-        let hash = self.hash(entry);
+        let hash = self.hash(&entry);
+        let AuditEntry {
+            program,
+            host,
+            location,
+            action,
+            phase,
+            severity,
+            ..
+        } = entry;
         let made = AuditEntry {
-            location: entry.location.clone(),
-            host: entry.host.clone(),
-            program: entry.program.clone(),
-            action: entry.action.clone(),
-            phase: entry.phase.clone(),
-            severity: entry.severity.clone(),
+            program,
+            host,
+            location,
+            action,
+            phase,
+            severity,
             ..AuditEntry::default()
         };
         self.held += kind_held(&made);
@@ -231,7 +241,7 @@ impl Index {
     }
 
     fn drop_all(&mut self) {
-        *self = Self::new(self.budget * 2);
+        self.restart();
         self.tallied = false;
     }
 
@@ -285,14 +295,20 @@ impl Index {
         block: &Block,
         mut offer: impl FnMut(&AuditEntry),
     ) -> std::io::Result<()> {
-        if let Some(records) = self.cache.borrow_mut().get(block.start, block.end) {
+        // Taken out of the cache before `offer` runs, which may ask again.
+        let cached = self.cache.borrow_mut().get(block.start, block.end);
+        if let Some(records) = cached {
             records.iter().for_each(offer);
             return Ok(());
         }
         opened.seek(SeekFrom::Start(block.start))?;
         let mut reader = opened.by_ref().take(block.end - block.start);
         let keeps = self.cache.borrow().keeps(block.end - block.start);
-        let mut kept = Vec::new();
+        let mut kept = if keeps {
+            Vec::with_capacity(block.records as usize)
+        } else {
+            Vec::new()
+        };
         let mut hand = |entries: Vec<AuditEntry>| {
             for entry in entries {
                 offer(&entry);
@@ -304,8 +320,9 @@ impl Index {
         let rest = pieces(&mut reader, |bytes| hand(parse(bytes).entries))?;
         hand(parse(&rest).entries);
         if keeps {
-            let records = Arc::new(kept);
-            self.cache.borrow_mut().put(block.start, block.end, records);
+            self.cache
+                .borrow_mut()
+                .put(block.start, block.end, Arc::from(kept));
         }
         Ok(())
     }

@@ -33,7 +33,7 @@ static HANDED: OnceLock<Box<dyn OperatingSystemLog>> = OnceLock::new();
 /// Hand this process's audit the operating system's log, as the program
 /// starts. A process is handed one log: the first one handed stands.
 pub fn hand(log: impl OperatingSystemLog + 'static) {
-    let _ = HANDED.set(Box::new(log));
+    HANDED.get_or_init(|| Box::new(log));
 }
 
 /// Write `text` at `severity` to the log this process was handed. Answers

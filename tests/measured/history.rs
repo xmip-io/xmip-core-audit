@@ -12,7 +12,7 @@ use super::{AuditId, AuditRecord, ExecutionPhase, Origin, Severity};
 /// of a few programs on the test cluster's scopes, each of a kind and
 /// a time the one before it does not decide: times rise, with records
 /// written a little out of order and many sharing one moment.
-pub fn history(file: &Path, count: u64) {
+pub(crate) fn history(file: &Path, count: u64) {
     let cluster = configure::fixture::test_cluster();
     let locations = [
         Some(cluster.scope()),

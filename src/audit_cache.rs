@@ -9,13 +9,12 @@
 //! block, which grows as records are appended, is read again once it has.
 
 use std::collections::VecDeque;
-use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::audit_entry::AuditEntry;
 
 /// One block kept: where it starts and ends, its records and their bytes.
-type Kept = ((u64, u64), Arc<Vec<AuditEntry>>, usize);
+type Kept = ((u64, u64), Arc<[AuditEntry]>, usize);
 
 /// The records of the blocks read lately.
 pub(crate) struct BlockCache {
@@ -45,7 +44,7 @@ impl BlockCache {
 
     /// The records of the block from `start` to `end`, where kept: now the
     /// one read most lately.
-    pub(crate) fn get(&mut self, start: u64, end: u64) -> Option<Arc<Vec<AuditEntry>>> {
+    pub(crate) fn get(&mut self, start: u64, end: u64) -> Option<Arc<[AuditEntry]>> {
         let place = self.kept.iter().position(|(at, ..)| *at == (start, end))?;
         let found = self.kept.remove(place)?;
         let records = Arc::clone(&found.1);
@@ -55,7 +54,7 @@ impl BlockCache {
 
     /// Keep the records of the block from `start` to `end`, letting go of
     /// the least lately read until they fit.
-    pub(crate) fn put(&mut self, start: u64, end: u64, records: Arc<Vec<AuditEntry>>) {
+    pub(crate) fn put(&mut self, start: u64, end: u64, records: Arc<[AuditEntry]>) {
         let bytes = records.iter().map(entry_held).sum::<usize>();
         if bytes > self.budget {
             return;

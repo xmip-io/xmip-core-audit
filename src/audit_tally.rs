@@ -18,7 +18,8 @@ pub(crate) struct Tally<'query> {
     /// How many records the store shows the query.
     pub read: usize,
     pub matched: usize,
-    groups: BTreeMap<(u8, String), AuditGroup>,
+    /// The groups by their kind's rank, then by who they are.
+    groups: BTreeMap<u8, BTreeMap<String, AuditGroup>>,
     actions: BTreeSet<String>,
 }
 
@@ -53,17 +54,21 @@ impl<'query> Tally<'query> {
 
     fn group(&mut self, entry: &AuditEntry, count: usize, latest: &str) {
         let (rank, kind, who) = self.query.group_of(entry);
-        let group = self
-            .groups
-            .entry((rank, who.clone()))
-            .or_insert(AuditGroup {
+        let ranked = self.groups.entry(rank).or_default();
+        // Who a group is, is copied once, for its first record.
+        let group = if let Some(group) = ranked.get_mut(&*who) {
+            group
+        } else {
+            let who = who.into_owned();
+            ranked.entry(who.clone()).or_insert(AuditGroup {
                 kind,
                 who,
                 count: 0,
                 warnings: 0,
                 errors: 0,
                 latest: String::new(),
-            });
+            })
+        };
         group.count += count;
         if entry.severity == Severity::Warning.word() {
             group.warnings += count;
@@ -82,7 +87,11 @@ impl<'query> Tally<'query> {
             read: self.read,
             matched: self.matched,
             records,
-            groups: self.groups.into_values().collect(),
+            groups: self
+                .groups
+                .into_values()
+                .flat_map(BTreeMap::into_values)
+                .collect(),
             actions: self.actions.into_iter().collect(),
             ..AuditPage::default()
         }

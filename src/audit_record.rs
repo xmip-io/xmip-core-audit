@@ -8,10 +8,10 @@
 //! none, and its [`Origin`] says where it came from (ADR-0062).
 
 use std::collections::BTreeMap;
-use std::fmt::{Display, Write};
+use std::fmt::{self, Display, Write};
 
 use codec::civil::rfc3339_nanos;
-use codec::toml::{quote, quote_into};
+use codec::toml::quote_into;
 use xcore::audit_chain::{Digest, digest, written};
 use xcore::{AuditId, ExecutionPhase, Severity};
 
@@ -28,10 +28,15 @@ pub const DIGEST_KEY: &str = "digest";
 #[must_use]
 pub fn writer_line(writer: &str) -> String {
     let mut out = String::with_capacity(writer.len() + 12);
-    out.push_str("writer = ");
-    quote_into(&mut out, writer);
-    out.push('\n');
+    push_writer_line(&mut out, writer);
     out
+}
+
+/// [`writer_line`], written at the end of `out`.
+fn push_writer_line(out: &mut String, writer: &str) {
+    out.push_str("writer = ");
+    quote_into(out, writer);
+    out.push('\n');
 }
 
 /// What an audit record says beside its own fields, its
@@ -94,13 +99,16 @@ impl<P: Properties> AuditRecord<P> {
     /// canonical form. The table, and the digest.
     #[must_use]
     pub fn chained(&self, writer: &str, position: u64, previous: &Digest) -> (String, Digest) {
-        let (canonical, at) = self.table(Some((writer, position, previous)));
-        let own = digest(canonical.as_bytes());
-        let line = format!("{DIGEST_KEY} = {}\n", quote(&written(&own)));
-        (
-            format!("{}{line}{}", &canonical[..at], &canonical[at..]),
-            own,
-        )
+        let (mut table, at) = self.table(Some((writer, position, previous)));
+        let own = digest(table.as_bytes());
+        // The canonical form becomes the table: its digest line goes in place.
+        let mut line = String::with_capacity(DIGEST_KEY.len() + 2 * own.len() + 6);
+        line.push_str(DIGEST_KEY);
+        line.push_str(" = ");
+        quote_into(&mut line, written(&own));
+        line.push('\n');
+        table.insert_str(at, &line);
+        (table, own)
     }
 
     /// The table, with the chain's fields where they are given, and where
@@ -109,7 +117,7 @@ impl<P: Properties> AuditRecord<P> {
         // Each value quoted where it is written, never made a string first.
         let mut out = String::with_capacity(512);
         out.push_str("[[record]]\n");
-        let field = |out: &mut String, key: &str, value: &dyn std::fmt::Display| {
+        let field = |out: &mut String, key: &str, value: &dyn Display| {
             out.push_str(key);
             out.push_str(" = ");
             quote_into(out, value);
@@ -117,7 +125,7 @@ impl<P: Properties> AuditRecord<P> {
         };
         field(&mut out, "audit_id", &self.audit_id);
         if let Some((writer, position, previous)) = chain {
-            out.push_str(&writer_line(writer));
+            push_writer_line(&mut out, writer);
             field(&mut out, "position", &position);
             field(&mut out, "previous", &written(previous));
         }
@@ -168,45 +176,73 @@ impl<P: Properties> AuditRecord<P> {
     /// came from. Control characters become spaces, so a line stays a line.
     #[must_use]
     pub fn line(&self) -> String {
-        let mut out = format!(
-            "{} {} {}",
-            self.action,
-            self.phase.word(),
-            self.severity.word()
-        );
+        self.one_line().to_string()
+    }
 
-        if let Some(message) = &self.message {
-            let _ = write!(out, ": {message}");
+    /// [`Self::line`], written where it is said, never made a string first.
+    pub(crate) const fn one_line(&self) -> Line<'_, P> {
+        Line(self)
+    }
+}
+
+/// A record as one line of text ([`AuditRecord::line`]).
+pub(crate) struct Line<'a, P>(&'a AuditRecord<P>);
+
+impl<P: Properties> Display for Line<'_, P> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let record = self.0;
+        let mut out = Spaced(formatter);
+        write!(
+            out,
+            "{} {} {}",
+            record.action,
+            record.phase.word(),
+            record.severity.word()
+        )?;
+
+        if let Some(message) = &record.message {
+            write!(out, ": {message}")?;
         }
 
-        self.properties.each(&mut |name, value| {
-            let _ = write!(out, "; {name}={value}");
+        let mut said = Ok(());
+        record.properties.each(&mut |name, value| {
+            if said.is_ok() {
+                said = write!(out, "; {name}={value}");
+            }
         });
+        said?;
 
-        let _ = write!(
+        write!(
             out,
             " ({} pid {} on {}",
-            self.origin.program, self.origin.process, self.origin.host
-        );
-        if let Some(location) = &self.origin.location {
-            let _ = write!(out, " at {location}");
+            record.origin.program, record.origin.process, record.origin.host
+        )?;
+        if let Some(location) = &record.origin.location {
+            write!(out, " at {location}")?;
         }
-        let _ = write!(
+        write!(
             out,
             ", audit {}, {})",
-            self.audit_id,
-            rfc3339_nanos(self.timestamp_unix_nanos)
-        );
+            record.audit_id,
+            rfc3339_nanos(record.timestamp_unix_nanos)
+        )
+    }
+}
 
-        out.chars()
-            .map(|character| {
-                if character.is_control() {
-                    ' '
-                } else {
-                    character
-                }
-            })
-            .collect()
+/// A writer that writes each control character as a space.
+struct Spaced<'a, 'f>(&'a mut fmt::Formatter<'f>);
+
+impl Write for Spaced<'_, '_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let mut parts = text.split(char::is_control);
+        if let Some(first) = parts.next() {
+            self.0.write_str(first)?;
+        }
+        for part in parts {
+            self.0.write_char(' ')?;
+            self.0.write_str(part)?;
+        }
+        Ok(())
     }
 }
 

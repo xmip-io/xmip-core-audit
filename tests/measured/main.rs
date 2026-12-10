@@ -12,6 +12,12 @@
 //! The file sink's write is held to the disk's own in its repository's
 //! timing program, `xmip-core-audit-file`'s `tests/measured/written.rs`.
 
+// Its expects are on numbers it makes itself and the file it writes; in
+// `audit_store`'s tests it is a test module, where they need no word.
+#[expect(
+    clippy::expect_used,
+    reason = "a history the test cannot make fails the test"
+)]
 mod history;
 
 use std::path::Path;
@@ -34,7 +40,7 @@ fn handing_over_does_not_wait_for_the_keeping() {
     const HANDED: u32 = 1_000;
     let (release, held) = mpsc::channel::<()>();
     later(move || {
-        let _ = held.recv();
+        held.recv().expect("the test releases the keeper");
     });
     // The keeper is blocked on the first job; handing over still returns:
     // a thousand within a hundred milliseconds, each timed, the fastest of
@@ -61,11 +67,19 @@ fn scratch(name: &str) -> Folder {
     Folder::new(&format!("audit-store-{name}"))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a query the test wrote that is refused fails the test"
+)]
 fn query(pairs: &[(&str, &str)]) -> AuditQuery {
     AuditQuery::from_pairs(pairs.iter().copied()).expect("a query")
 }
 
 /// How long one ask of `asked` of `file` took.
+#[expect(
+    clippy::expect_used,
+    reason = "a history the test wrote that cannot be read fails the test"
+)]
 fn timed(file: &Path, asked: &AuditQuery) -> Duration {
     let started = Instant::now();
     let _ = ask(file, asked).expect("asked");
