@@ -16,6 +16,7 @@ xcore = { workspace = true, features = ["uuid-v7"] }
 # The estate's encoding primitives: a record is written as TOML (quoted by
 # codec's one quoting) and stamped by the civil calendar.
 codec = { workspace = true }
+serde_json = "1"
 
 # The one scope rule and the one wildcard: a reader asks who a record is by
 # the location its process declared, and filters by the pattern every

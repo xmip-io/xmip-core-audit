@@ -46,6 +46,7 @@ mod audit_index;
 mod audit_lookup;
 mod audit_page;
 pub mod audit_query;
+pub mod audit_read;
 pub mod audit_record;
 mod audit_scan;
 pub mod audit_store;
@@ -90,6 +91,14 @@ pub trait AuditSink: Send + Sync {
     /// # Errors
     /// The record was not persisted, with the reason in words.
     fn write(&self, record: &AuditRecord) -> Result<(), AuditError>;
+
+    /// Read the records kept here, where the sink supports reading them.
+    fn read(
+        &self,
+        _query: &audit_query::AuditQuery,
+    ) -> Option<Result<audit_read::AuditRead, audit_read::Unread>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

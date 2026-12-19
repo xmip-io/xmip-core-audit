@@ -54,6 +54,65 @@ impl fmt::Debug for ProgramAudit {
 }
 
 impl ProgramAudit {
+    /// Read this program's audit sink, never a path supplied by a remote caller.
+    ///
+    /// # Errors
+    /// An unsupported reader, a refused query, or unreadable storage.
+    pub fn read_cluster(
+        &self,
+        query: &[(String, String)],
+    ) -> Result<crate::audit_read::AuditRead, crate::audit_read::Unread> {
+        use crate::audit_query::{AuditQuery, scope_of};
+        use crate::audit_read::Unread;
+        use node::Scope;
+
+        let denied = || {
+            Unread::Refused(
+                "REFUSED: audit records must belong to this node's declared cluster.".to_string(),
+            )
+        };
+        let location = self.location().ok_or_else(denied)?;
+        let scope = Scope::new(location);
+        if scope.segments().next().is_none() {
+            return Err(denied());
+        }
+        let boundary = scope_of(scope.segments().take(1));
+        let mut asked = AuditQuery::from_pairs(
+            query
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        )
+        .map_err(Unread::Refused)?;
+        if asked
+            .location
+            .as_deref()
+            .is_some_and(|at| !Scope::new(&boundary).contains(Scope::new(at)))
+        {
+            return Err(denied());
+        }
+        asked.location.get_or_insert_with(|| boundary.clone());
+        let read = self
+            .sink
+            .as_ref()
+            .and_then(|sink| sink.read(&asked))
+            .unwrap_or_else(|| {
+                Err(Unread::Refused(
+                    "REFUSED: this node's audit sink does not support reading records.".to_string(),
+                ))
+            })?;
+        // A record lookup deliberately ignores browsing filters. Its result
+        // must still stay inside the connected cluster's mandatory boundary.
+        if read.records.iter().any(|entry| {
+            entry
+                .location
+                .as_deref()
+                .is_none_or(|at| !Scope::new(&boundary).contains(Scope::new(at)))
+        }) {
+            return Err(denied());
+        }
+        Ok(read)
+    }
+
     /// `program` in this process, its records kept by `sink`, the one the
     /// program that runs hands in as it starts; with none, every record goes
     /// to the operating system's log.

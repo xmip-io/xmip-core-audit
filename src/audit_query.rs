@@ -268,7 +268,7 @@ impl AuditQuery {
 }
 
 /// Segments as a scope, `xmip:///` and the path.
-fn scope_of<'a>(segments: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn scope_of<'a>(segments: impl Iterator<Item = &'a str>) -> String {
     let mut scope = String::from("xmip:///");
     for (place, segment) in segments.enumerate() {
         if place > 0 {

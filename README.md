@@ -154,7 +154,15 @@ the page, the groups one step down the drill — clusters and hosts, a
 cluster's nodes and its own programs, a node's programs — and the actions
 there are to choose from. The runtime forwards it as `xmip_audit_read_v1`
 (`xmip_operate.h` section 9), `Xmip.Surface`'s `ProgramAudit.Read` calls
-that, and the Audit view, `xmip audit` and `Get-XmipAudit` are that call.
+that, and `xmip audit` and `Get-XmipAudit` use the same reader.
+
+`audit_read` owns the typed page and its transfer JSON, shared by local reads
+and connected cluster reads. A sink may support `AuditSink::read`; the file
+sink reads its own configured directory. `ProgramAudit::read_cluster` confines
+that reader to the cluster the node declares, including a record lookup that
+otherwise ignores browsing filters. The Operations Audit view reaches this
+reader through the selected cluster's authenticated connection and Operator
+permission. It never accepts a remote file path or substitutes its host's audit.
 
 ## When audit cannot persist: the operating system's log
 
