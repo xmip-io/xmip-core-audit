@@ -53,6 +53,19 @@ impl fmt::Debug for ProgramAudit {
     }
 }
 
+/// One sanitized program record. A transactional writer can persist this
+/// identity and timestamp before handing the same record to the program sink.
+#[derive(Debug)]
+pub struct Prepared(AuditRecord);
+
+impl Prepared {
+    /// The record to include in a Storage transaction.
+    #[must_use]
+    pub fn record(&self) -> &AuditRecord {
+        &self.0
+    }
+}
+
 impl ProgramAudit {
     /// Read this program's audit sink, never a path supplied by a remote caller.
     ///
@@ -170,9 +183,22 @@ impl ProgramAudit {
         phase: ExecutionPhase,
         severity: Severity,
         message: Option<&str>,
-        mut properties: BTreeMap<String, String>,
+        properties: BTreeMap<String, String>,
     ) -> Result<AuditOutcome, AuditError> {
         keeper::settle();
+        self.emit_prepared(&self.prepare(action, phase, severity, message, properties))
+    }
+
+    /// Build a sanitized record without publishing an uncommitted outcome.
+    #[must_use]
+    pub fn prepare(
+        &self,
+        action: &str,
+        phase: ExecutionPhase,
+        severity: Severity,
+        message: Option<&str>,
+        mut properties: BTreeMap<String, String>,
+    ) -> Prepared {
         // A value is replaced only where it held a user part.
         for value in properties.values_mut() {
             if let Cow::Owned(without) = without_credentials(value) {
@@ -190,7 +216,15 @@ impl ProgramAudit {
             message: message.map(|message| without_credentials(message).into_owned()),
             properties,
         };
-        Audit::new(&EVERYTHING, self.sink.as_deref()).emit(&record)
+        Prepared(record)
+    }
+
+    /// Publish the original ID and timestamp after Storage confirms the write.
+    ///
+    /// # Errors
+    /// Neither the sink nor the operating system's log kept it.
+    pub fn emit_prepared(&self, prepared: &Prepared) -> Result<AuditOutcome, AuditError> {
+        Audit::new(&EVERYTHING, self.sink.as_deref()).emit(&prepared.0)
     }
 
     /// Record that the program failed: `action`, the Failure phase, Error.
