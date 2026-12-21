@@ -219,6 +219,87 @@ impl ProgramAudit {
         Prepared(record)
     }
 
+    /// Use a node's own scope for routing, including in a process hosting
+    /// several nodes. Other users of the program sink keep their scope.
+    #[must_use]
+    pub fn for_node(&self, node: &str) -> Self {
+        let local = Self {
+            location: Arc::new(OnceLock::new()),
+            ..self.clone()
+        };
+        local.locate(node);
+        local
+    }
+
+    /// Deliver a durable routing summary, checking an uncertain previous
+    /// write by its original ID when the sink supports reading.
+    ///
+    /// # Errors
+    /// The record differs from its stored form, or the sink cannot confirm it.
+    pub fn deliver_summary(
+        &self,
+        id: u128,
+        body: &[u8],
+        uncertain: bool,
+    ) -> Result<(), AuditError> {
+        let invalid = || AuditError::new("invalid Work Process routing summary");
+        let entry = crate::audit_entry::parse(body)
+            .entries
+            .pop()
+            .ok_or_else(invalid)?;
+        if entry.location.as_deref() != self.location() || entry.action != "subscription.routed" {
+            return Err(invalid());
+        }
+        let record = AuditRecord {
+            audit_id: AuditId::new(id),
+            origin: Origin {
+                program: entry.program,
+                host: entry.host,
+                process: entry
+                    .process
+                    .parse()
+                    .map_err(|_invalid_process| invalid())?,
+                location: entry.location,
+            },
+            scope: None,
+            action: entry.action,
+            phase: ExecutionPhase::Finished,
+            severity: Severity::Information,
+            timestamp_unix_nanos: entry.at_nanos,
+            message: None,
+            properties: entry.properties,
+        };
+        if record.toml().as_bytes() != body {
+            return Err(invalid());
+        }
+        if uncertain && let Some(sink) = &self.sink {
+            let query = crate::audit_query::AuditQuery {
+                record: Some(entry.audit_id.clone()),
+                limit: 1,
+                ..Default::default()
+            };
+            if let Some(read) = sink.read(&query) {
+                let read = read.map_err(|why| {
+                    AuditError::new(format!("Audit delivery lookup failed: {why:?}"))
+                })?;
+                if read
+                    .records
+                    .iter()
+                    .any(|r| r.audit_id == entry.audit_id && r.location == record.origin.location)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        match self.emit_prepared(&Prepared(record))? {
+            AuditOutcome::OperatingSystem { reason, .. } if self.sink.is_some() => {
+                Err(AuditError::new(reason))
+            }
+            AuditOutcome::Suppressed => Err(AuditError::new("Audit delivery suppressed")),
+            _ => Ok(()),
+        }
+    }
+
     /// Publish the original ID and timestamp after Storage confirms the write.
     ///
     /// # Errors
