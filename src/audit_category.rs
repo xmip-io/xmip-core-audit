@@ -29,6 +29,7 @@ pub const ALL: [&str; 9] = [
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Categories {
     subject: Option<&'static str>,
+    routing: bool,
     performance: bool,
 }
 
@@ -48,6 +49,8 @@ impl Categories {
                 .keys()
                 .any(|key| key.starts_with("xmip.performance."));
         Self {
+            routing: subject != Some(ROUTING)
+                && properties.contains_key("subscription_set_version"),
             subject: subject.filter(|name| *name != PERFORMANCE),
             performance,
         }
@@ -57,6 +60,7 @@ impl Categories {
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         self.subject
             .into_iter()
+            .chain(self.routing.then_some(ROUTING))
             .chain(self.performance.then_some(PERFORMANCE))
     }
 }
@@ -118,6 +122,24 @@ fn subject(action: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::audit_query::AuditQuery;
+
+    #[test]
+    fn a_versioned_publication_is_both_message_flow_and_routing() {
+        let mut entry = AuditEntry {
+            action: "publish".into(),
+            ..AuditEntry::default()
+        };
+        assert_eq!(entry.categories().names().collect::<Vec<_>>(), [FLOW]);
+        entry
+            .properties
+            .insert("subscription_set_version".into(), "set".into());
+        assert_eq!(
+            entry.categories().names().collect::<Vec<_>>(),
+            [FLOW, ROUTING]
+        );
+        entry.action = "subscription.loaded".into();
+        assert_eq!(entry.categories().names().collect::<Vec<_>>(), [ROUTING]);
+    }
 
     #[test]
     fn subscription_definitions_and_decisions_share_routing_while_events_stand_apart() {
