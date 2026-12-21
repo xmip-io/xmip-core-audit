@@ -187,6 +187,7 @@ impl Index {
         }
         let kind = u32::try_from(self.kinds.len()).unwrap_or(u32::MAX);
         let hash = self.hash(&entry);
+        let categories = entry.categories();
         let AuditEntry {
             program,
             host,
@@ -197,6 +198,7 @@ impl Index {
             ..
         } = entry;
         let made = AuditEntry {
+            indexed_categories: Some(categories),
             program,
             host,
             location,
@@ -220,6 +222,7 @@ impl Index {
             &entry.location,
             &entry.host,
             &entry.program,
+            entry.categories(),
             &entry.action,
             &entry.phase,
             &entry.severity,
@@ -339,6 +342,7 @@ fn same_kind(kind: &AuditEntry, entry: &AuditEntry) -> bool {
         && kind.host == entry.host
         && kind.program == entry.program
         && kind.action == entry.action
+        && kind.categories() == entry.categories()
         && kind.phase == entry.phase
         && kind.severity == entry.severity
 }

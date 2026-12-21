@@ -38,6 +38,7 @@
 
 mod audit_block;
 mod audit_cache;
+pub mod audit_category;
 pub mod audit_chain;
 pub mod audit_column;
 pub mod audit_entry;

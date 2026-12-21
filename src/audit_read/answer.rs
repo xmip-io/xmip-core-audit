@@ -24,6 +24,7 @@ impl AuditRead {
         "chains": self.chains.iter().map(chain).collect::<Vec<_>>(),
         "fragments": self.fragments.iter().map(fragment).collect::<Vec<_>>(),
         "columns": json!(self.columns),
+        "categories": json!(crate::audit_category::ALL),
         "severities": json!(self.severities),
         })
     }
@@ -34,6 +35,7 @@ fn record(entry: &AuditEntry) -> Value {
         "audit_id": entry.audit_id, "at": entry.at, "program": entry.program,
         "host": entry.host, "process": entry.process, "action": entry.action,
         "phase": entry.phase, "severity": entry.severity, "summary": entry.summary(),
+        "categories": entry.categories().names().collect::<Vec<_>>(),
         "scope": entry.scope, "properties": entry.properties,
     });
     for (key, value) in [

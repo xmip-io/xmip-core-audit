@@ -262,6 +262,15 @@ mod tests {
     /// The program `probe`'s record of `action`, from `location`, appended
     /// to `file` as its table, a moment after the one before it.
     fn start(file: &Path, action: &str, location: Option<&str>) {
+        append(file, action, location, BTreeMap::new());
+    }
+
+    fn append(
+        file: &Path,
+        action: &str,
+        location: Option<&str>,
+        properties: BTreeMap<String, String>,
+    ) {
         let before = fs::read_to_string(file).map_or(0, |text| text.matches("[[record]]").count());
         let number = u32::try_from(before).expect("few");
         let record = AuditRecord {
@@ -276,7 +285,7 @@ mod tests {
             severity: Severity::Information,
             timestamp_unix_nanos: 1_790_000_000_000_000_000 + i128::from(number),
             message: None,
-            properties: BTreeMap::new(),
+            properties,
         };
         OpenOptions::new()
             .create(true)
@@ -296,6 +305,24 @@ mod tests {
             .map(|entry| entry.action.as_str())
             .collect()
     }
+    #[test]
+    fn measurements_distinguish_otherwise_identical_index_entries() {
+        let folder = scratch("categories");
+        let file = folder.join("audit.toml");
+        start(&file, "subscription.pause", None);
+        start(&file, "event.deliver", None);
+        let counts = BTreeMap::from([("xmip.performance.filter_checks_total".into(), "2".into())]);
+        append(&file, "event.deliver", None, counts);
+        for (category, expected) in [
+            ("Routing", vec!["subscription.pause"]),
+            ("Event Subscription", vec!["event.deliver", "event.deliver"]),
+            ("Performance", vec!["event.deliver"]),
+        ] {
+            let page = ask(&file, &query(&[("category", category)])).expect("filtered");
+            assert_eq!(actions(&page), expected);
+        }
+    }
+
     use super::history::history;
 
     /// The questions the equality is held to: every column either way,
@@ -323,6 +350,12 @@ mod tests {
             &[("location", scope.as_str())][..],
             &[("location", node.as_str()), ("severity", "Error")],
             &[("host", "edge-01"), ("program", "web")],
+            &[
+                ("category", "Message Flow"),
+                ("offset", "2"),
+                ("limit", "3"),
+            ],
+            &[("category", "Event Subscription")],
             &[
                 ("pattern", "*/node/*"),
                 ("action", "publish"),

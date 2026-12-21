@@ -51,6 +51,7 @@ pub struct AuditQuery {
     pub program: Option<String>,
     /// The one record with this identifier; every other filter is set aside.
     pub record: Option<String>,
+    pub category: Option<String>,
     pub severity: Option<String>,
     pub action: Option<String>,
     /// At or after, nanoseconds since the epoch.
@@ -145,6 +146,10 @@ impl AuditQuery {
                 "program" => query.program = text(),
                 "record" => query.record = text(),
                 "action" => query.action = text(),
+                "category" => {
+                    query.category =
+                        Some(word(key, value, &crate::audit_category::ALL)?.to_owned());
+                }
                 "severity" => {
                     let severity = word(key, value, &Severity::ALL.map(Severity::word))?;
                     query.severity = Some(severity.to_owned());
@@ -201,6 +206,10 @@ impl AuditQuery {
                 .severity
                 .as_ref()
                 .is_none_or(|severity| &entry.severity == severity)
+            && self
+                .category
+                .as_ref()
+                .is_none_or(|asked| entry.categories().names().any(|name| name == asked))
     }
 
     /// Whether the record's time is within `from` and `to`.
@@ -308,7 +317,7 @@ impl fmt::Display for Refusal<'_> {
             Self::Key(other) => write!(
                 out,
                 "REFUSED: an audit read takes pattern, location, host, program, record, \
-                 severity, action, from, to, sort, order, offset, limit and verify, \
+                 category, severity, action, from, to, sort, order, offset, limit and verify, \
                  not {other:?}."
             ),
             Self::NoneOf { key, value, words } => {

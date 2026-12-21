@@ -36,6 +36,8 @@ pub struct AuditEntry {
     pub process: String,
     /// The scope the process declared it serves, when it serves one.
     pub location: Option<String>,
+    /// Only the compact index needs the projection after dropping properties.
+    pub indexed_categories: Option<crate::audit_category::Categories>,
     pub action: String,
     pub phase: String,
     pub severity: String,
